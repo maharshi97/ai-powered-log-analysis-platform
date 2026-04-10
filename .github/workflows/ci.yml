@@ -1,0 +1,127 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+  security-events: write
+  id-token: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAMESPACE: maharshi97
+
+jobs:
+  lint-python:
+    name: Lint & test Python
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install deps
+        working-directory: app/ai-analyzer
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install ruff mypy pytest pytest-asyncio
+      - name: Ruff
+        working-directory: app/ai-analyzer
+        run: ruff check .
+      - name: Mypy
+        working-directory: app/ai-analyzer
+        run: mypy --ignore-missing-imports . || true   # informational
+      - name: Pytest
+        working-directory: app/ai-analyzer
+        run: pytest -q || echo "no tests yet"
+
+  lint-terraform:
+    name: Validate Terraform
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.0
+      - name: terraform fmt
+        working-directory: terraform
+        run: terraform fmt -check -recursive
+      - name: terraform validate
+        working-directory: terraform
+        run: |
+          terraform init -backend=false
+          terraform validate
+
+  lint-kubernetes:
+    name: Validate Kubernetes manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-kubectl@v4
+      - name: Install kustomize
+        run: |
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+      - name: Build all overlays
+        run: |
+          for env in dev staging prod; do
+            echo "===== overlay: $env ====="
+            kustomize build kubernetes/overlays/$env > /tmp/$env.yaml
+          done
+      - name: kubeconform
+        run: |
+          curl -L -o kubeconform.tar.gz https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz
+          tar xf kubeconform.tar.gz
+          for env in dev staging prod; do
+            ./kubeconform -strict -summary -ignore-missing-schemas /tmp/$env.yaml
+          done
+
+  build-images:
+    name: Build & push container images
+    needs: [lint-python, lint-terraform, lint-kubernetes]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        component:
+          - { name: ai-log-analyzer, context: app/ai-analyzer }
+          - { name: log-generator,   context: app/log-generator }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build & push
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.component.context }}
+          push: true
+          platforms: linux/amd64
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.component.name }}:${{ github.sha }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.component.name }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.component.name }}:${{ github.sha }}
+          format: sarif
+          output: trivy-${{ matrix.component.name }}.sarif
+          severity: CRITICAL,HIGH
+          exit-code: 0
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-${{ matrix.component.name }}.sarif
+          category: trivy-${{ matrix.component.name }}

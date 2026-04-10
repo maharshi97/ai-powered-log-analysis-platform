@@ -1,0 +1,12 @@
+variable "domain_name"      { type = string }
+variable "engine_version"   { type = string }
+variable "instance_type"    { type = string }
+variable "instance_count"   { type = number }
+variable "volume_size_gb"   { type = number }
+variable "vpc_id"           { type = string }
+variable "subnet_ids"       { type = list(string) }
+variable "allowed_sg_ids"   { type = list(string) }
+variable "master_user_name" { type = string }
+variable "account_id"       { type = string }
+variable "region"           { type = string }
+variable "tags"             { type = map(string) }

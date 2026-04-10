@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: log-generator
+  namespace: ai-logs
+  labels:
+    app: log-generator
+    component: demo-workload
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: log-generator
+  template:
+    metadata:
+      labels:
+        app: log-generator
+        component: demo-workload
+    spec:
+      containers:
+        - name: generator
+          image: ghcr.io/maharshi97/log-generator:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: ERROR_RATE
+              value: "0.02"
+            - name: BASE_QPS
+              value: "10"
+            - name: SPIKE_EVERY_SECONDS
+              value: "300"
+            - name: SPIKE_DURATION_SECONDS
+              value: "45"
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits:   { cpu: 200m, memory: 128Mi }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

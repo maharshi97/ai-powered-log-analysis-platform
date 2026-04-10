@@ -1,0 +1,63 @@
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options: [dev, staging, prod]
+      image_tag:
+        description: Image tag (commit SHA) to deploy
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write   # for OIDC -> AWS
+
+env:
+  AWS_REGION: us-east-1
+  CLUSTER_NAME: ai-log-analysis-${{ inputs.environment }}-eks
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::000000000000:role/github-actions-deployer
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig
+        run: aws eks update-kubeconfig --name $CLUSTER_NAME --region $AWS_REGION
+
+      - name: Install kustomize
+        run: |
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+
+      - name: Pin image tag
+        working-directory: kubernetes/overlays/${{ inputs.environment }}
+        run: |
+          kustomize edit set image \
+            ghcr.io/maharshi97/ai-log-analyzer=ghcr.io/maharshi97/ai-log-analyzer:${{ inputs.image_tag }}
+
+      - name: Apply
+        run: kustomize build kubernetes/overlays/${{ inputs.environment }} | kubectl apply -f -
+
+      - name: Wait for rollout
+        run: |
+          kubectl -n ai-logs rollout status deployment/${{ inputs.environment == 'dev' && 'dev-ai-analyzer' || inputs.environment == 'staging' && 'stg-ai-analyzer' || 'prod-ai-analyzer' }} --timeout=5m
+
+      - name: Smoke test
+        run: |
+          kubectl -n ai-logs run smoke-$RANDOM --rm -i --restart=Never \
+            --image=curlimages/curl:8.10.1 -- \
+            sh -c "curl -fsS http://${{ inputs.environment }}-ai-analyzer/healthz | grep -q healthy"

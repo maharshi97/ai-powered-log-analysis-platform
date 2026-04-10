@@ -1,0 +1,23 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: ai-logs
+
+resources:
+  - namespace.yaml
+  - ai-analyzer-deployment.yaml
+  - ai-analyzer-hpa.yaml
+  - ai-analyzer-networkpolicy.yaml
+  - ai-analyzer-ingress.yaml
+  - log-generator-deployment.yaml
+  - fluentd-daemonset.yaml
+
+commonLabels:
+  app.kubernetes.io/part-of: ai-log-analysis-platform
+  app.kubernetes.io/managed-by: kustomize
+
+images:
+  - name: ghcr.io/maharshi97/ai-log-analyzer
+    newTag: latest
+  - name: ghcr.io/maharshi97/log-generator
+    newTag: latest

@@ -1,0 +1,99 @@
+# PrometheusRule CRD — alerts for the AI log analyzer pipeline.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ai-log-analyzer
+  namespace: monitoring
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: ai-analyzer.rules
+      interval: 30s
+      rules:
+        - alert: AIAnalyzerDown
+          expr: up{job="ai-analyzer"} == 0
+          for: 2m
+          labels:
+            severity: critical
+            component: ai-analyzer
+          annotations:
+            summary: AI analyzer pod is down
+            description: "{{ $labels.pod }} has been unreachable for >2m. Check rollout and dependencies."
+            runbook_url: https://github.com/maharshi97/ai-powered-log-analysis-platform/blob/main/docs/runbooks/ai-analyzer-down.md
+
+        - alert: AIAnalyzerHighErrorRate
+          expr: |
+            sum(rate(ai_analyzer_requests_total{result="error"}[5m]))
+              /
+            sum(rate(ai_analyzer_requests_total[5m]))
+              > 0.10
+          for: 5m
+          labels:
+            severity: warning
+            component: ai-analyzer
+          annotations:
+            summary: AI analyzer error rate >10%
+            description: "Analysis requests failing at {{ $value | humanizePercentage }} over 5m."
+
+        - alert: AIAnalyzerHighLatency
+          expr: histogram_quantile(0.95, sum(rate(ai_analyzer_latency_seconds_bucket[5m])) by (le)) > 5
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: p95 analyzer latency >5s
+            description: "Investigate LLM/Elasticsearch latency. Current p95: {{ $value }}s"
+
+        - alert: AnomalyStorm
+          expr: increase(ai_analyzer_anomalies_total[15m]) > 20
+          for: 0m
+          labels:
+            severity: critical
+          annotations:
+            summary: Anomaly storm — >20 anomalies in 15 minutes
+            description: "Multiple services showing anomalies. Likely platform-wide incident."
+
+        - alert: LLMTokenSpikeUnusual
+          expr: rate(ai_analyzer_llm_tokens_total[10m]) > 5000
+          for: 10m
+          labels:
+            severity: warning
+            component: cost
+          annotations:
+            summary: LLM token consumption rate is elevated
+            description: "Possible prompt injection or runaway analysis loop. Check usage."
+
+    - name: fluentd.rules
+      interval: 30s
+      rules:
+        - alert: FluentdBufferQueueLengthHigh
+          expr: fluentd_output_status_buffer_queue_length > 16
+          for: 5m
+          labels:
+            severity: warning
+            component: fluentd
+          annotations:
+            summary: Fluentd buffer queue building up
+            description: "Buffer length: {{ $value }}. ES may be back-pressuring."
+
+        - alert: FluentdRetriesHigh
+          expr: rate(fluentd_output_status_retry_count[5m]) > 0.5
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Fluentd output retries elevated
+            description: "Sustained retry rate; check ES auth/network/health."
+
+    - name: opensearch.rules
+      interval: 30s
+      rules:
+        - alert: OpenSearchClusterRed
+          expr: opensearch_cluster_status == 2
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: OpenSearch cluster status RED
+            description: "One or more primary shards are unassigned."
